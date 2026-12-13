@@ -776,10 +776,14 @@ class DownloadEngine:
         if self._cancel_flags.get(task_id):
             raise yt_dlp.utils.DownloadCancelled("Download cancelled")
 
+        if not isinstance(d, dict):
+            d = {}
+        status = d.get('status', '')
+
         if self.callbacks['on_progress']:
             progress_data = {
                 'task_id': task_id,
-                'status': d.get('status', ''),
+                'status': status,
                 'downloaded_bytes': d.get('downloaded_bytes', 0),
                 'total_bytes': d.get('total_bytes')
                     or d.get('total_bytes_estimate', 0),
@@ -805,7 +809,7 @@ class DownloadEngine:
 
             self.callbacks['on_progress'](progress_data)
 
-        if d['status'] == 'finished':
+        if status == 'finished':
             # If post-processing will run, completion is signalled by
             # _postproc_hook so we report the final converted/merged file.
             if not self._uses_postprocessor.get(task_id, False):
@@ -874,11 +878,14 @@ class DownloadEngine:
     def cancel_download(self, task_id):
         """Cancel a download and wake workers waiting for a concurrency slot."""
         with self._state_lock:
+            if task_id not in self._task_params or task_id in self._completed:
+                return False
             self._cancel_flags[task_id] = True
             self._pause_flags[task_id] = False
             self._resume_requested.discard(task_id)
         with self._cond:
             self._cond.notify_all()
+        return True
 
     def retry_download(self, task_id):
         """Retry a failed/cancelled task without creating duplicate workers."""

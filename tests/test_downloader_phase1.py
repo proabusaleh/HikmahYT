@@ -109,8 +109,9 @@ class DownloadEnginePhase1Tests(unittest.TestCase):
     def test_cancel_wakes_slot_waiters(self):
         self.engine.max_concurrent = 1
         self.engine._active_count = 1
+        self.engine._task_params['queued'] = {'url': 'https://example.com'}
         self.engine._cancel_flags['queued'] = False
-        self.engine.cancel_download('queued')
+        self.assertTrue(self.engine.cancel_download('queued'))
         self.assertTrue(self.engine._cancel_flags['queued'])
 
     def test_progress_is_clamped_to_valid_percentage(self):
@@ -136,6 +137,18 @@ class DownloadEnginePhase1Tests(unittest.TestCase):
             'filename': 'video.mp4',
         }, 'task')
         self.assertEqual(received[0]['progress'], 0.0)
+
+    def test_progress_hook_handles_missing_status(self):
+        received = []
+        self.engine.set_callback('on_progress', received.append)
+        self.engine._progress_hook({}, 'task')
+        self.assertEqual(received[0]["status"], "")
+
+    def test_cancel_download_requires_known_active_task(self):
+        self.assertFalse(self.engine.cancel_download("missing"))
+        self.engine._task_params["active"] = {"url": "https://example.com"}
+        self.assertTrue(self.engine.cancel_download("active"))
+        self.assertTrue(self.engine._cancel_flags["active"])
 
 
 if __name__ == '__main__':

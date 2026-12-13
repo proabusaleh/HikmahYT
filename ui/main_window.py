@@ -1910,6 +1910,7 @@ class HikmahYTApp(ctk.CTk):
             task_id=task_id,
             on_pause=lambda: self._pause_task(task_id),
             on_resume=lambda: self._resume_task(task_id),
+            on_cancel=lambda: self._cancel_task(task_id),
             on_retry=lambda: self._retry_task(task_id),
             on_skip=lambda: self._skip_task(task_id),
         )
@@ -1922,6 +1923,7 @@ class HikmahYTApp(ctk.CTk):
             task_id=task_id,
             on_pause=lambda: self._pause_task(task_id),
             on_resume=lambda: self._resume_task(task_id),
+            on_cancel=lambda: self._cancel_task(task_id),
             on_retry=lambda: self._retry_task(task_id),
             on_skip=lambda: self._skip_task(task_id),
         )
@@ -1944,6 +1946,15 @@ class HikmahYTApp(ctk.CTk):
             self._persist_history(task_id, 'downloading')
             self._update_all_cards(task_id, status="downloading")
             self._set_status(f"🔄 Retrying: {task_id[:40]}...", "info")
+
+    def _cancel_task(self, task_id):
+        """Cancel an active download and update both progress cards."""
+        if self.engine.cancel_download(task_id):
+            self.task_states[task_id] = "cancelled"
+            self._persist_history(task_id, "cancelled")
+            self._update_all_cards(task_id, progress=0, status="cancelled")
+            self._update_active_stats()
+            self._set_status("✕ Download cancelled", "warning")
     
     def _skip_task(self, task_id):
         """Dismiss a failed download from the lists."""

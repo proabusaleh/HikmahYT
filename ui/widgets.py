@@ -361,7 +361,8 @@ class ProgressCard(ctk.CTkFrame):
     """Download progress card."""
     
     def __init__(self, master, title="", task_id="", 
-                 on_pause=None, on_resume=None, on_retry=None, on_skip=None,
+                 on_pause=None, on_resume=None, on_cancel=None,
+                 on_retry=None, on_skip=None,
                  **kwargs):
         super().__init__(
             master,
@@ -373,6 +374,7 @@ class ProgressCard(ctk.CTkFrame):
         self.task_id = task_id
         self.on_pause = on_pause
         self.on_resume = on_resume
+        self.on_cancel = on_cancel
         self.on_retry = on_retry
         self.on_skip = on_skip
         
@@ -458,6 +460,20 @@ class ProgressCard(ctk.CTkFrame):
             command=self._toggle_pause,
         )
         self.toggle_btn.pack(side="left")
+
+        self.cancel_btn = ctk.CTkButton(
+            control_row,
+            text="✕  Cancel",
+            font=("Segoe UI Semibold", 11),
+            fg_color=COLORS["bg_secondary"],
+            hover_color=COLORS["bg_card_hover"],
+            corner_radius=8,
+            height=28,
+            width=90,
+            text_color=COLORS["text_secondary"],
+            command=self._cancel,
+        )
+        self.cancel_btn.pack(side="left", padx=(8, 0))
         
         # Error actions: retry / skip (only shown when the task fails)
         self.retry_btn = ctk.CTkButton(
@@ -493,6 +509,10 @@ class ProgressCard(ctk.CTkFrame):
     def _skip(self):
         if self.on_skip:
             self.on_skip()
+
+    def _cancel(self):
+        if self.on_cancel:
+            self.on_cancel()
     
     def _toggle_pause(self):
         if self._is_paused:
@@ -538,6 +558,7 @@ class ProgressCard(ctk.CTkFrame):
                 fg_color=COLORS["accent_orange"],
                 hover_color="#e55d2b",
             )
+            self.cancel_btn.configure(state="normal")
             self.retry_btn.pack_forget()
             self.skip_btn.pack_forget()
         elif status == "paused":
@@ -552,6 +573,7 @@ class ProgressCard(ctk.CTkFrame):
                 fg_color=COLORS["accent_green"],
                 hover_color="#27ae60",
             )
+            self.cancel_btn.configure(state="normal")
             self.retry_btn.pack_forget()
             self.skip_btn.pack_forget()
         elif status == "finished":
@@ -564,6 +586,7 @@ class ProgressCard(ctk.CTkFrame):
             self.progress_label.configure(text="100%")
             self._is_paused = False
             self.toggle_btn.configure(state="disabled")
+            self.cancel_btn.configure(state="disabled")
             self.retry_btn.pack_forget()
             self.skip_btn.pack_forget()
         elif status == "error":
@@ -574,6 +597,17 @@ class ProgressCard(ctk.CTkFrame):
             self.progress_bar.configure(progress_color=COLORS["error"])
             self._is_paused = False
             self.toggle_btn.configure(state="disabled")
+            self.retry_btn.pack(side="left", padx=(8, 0))
+            self.skip_btn.pack(side="left", padx=(8, 0))
+            self.cancel_btn.configure(state="disabled")
+        elif status == "cancelled":
+            self.status_label.configure(
+                text="✕ Cancelled",
+                text_color=COLORS["text_muted"]
+            )
+            self._is_paused = False
+            self.toggle_btn.configure(state="disabled")
+            self.cancel_btn.configure(state="disabled")
             self.retry_btn.pack(side="left", padx=(8, 0))
             self.skip_btn.pack(side="left", padx=(8, 0))
 
