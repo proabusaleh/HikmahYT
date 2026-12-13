@@ -8,8 +8,8 @@ setlocal
 cd /d "%~dp0"
 
 REM Keep in sync with version_info.txt and ui/main_window.py APP_VERSION
-set VERSION=5.0.0
-set ZIP_NAME=HikmahYT-v5-pro-win64.zip
+set VERSION=6.1.0
+set ZIP_NAME=HikmahYT-v6.1.0-win64.zip
 
 echo [1/4] Installing build dependencies...
 python -m pip install -r requirements.txt -r requirements-build.txt

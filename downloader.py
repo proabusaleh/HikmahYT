@@ -54,6 +54,11 @@ def base_ydl_opts(**overrides):
         'fragment_retries': 10,
         'extractor_retries': 3,
         'socket_timeout': 30,
+        # Keep yt-dlp's .part files so interrupted transfers can continue.
+        'continuedl': True,
+        'nopart': False,
+        'overwrites': False,
+        'file_access_retries': 3,
         'http_headers': {'User-Agent': USER_AGENT},
     }
     ffmpeg = get_ffmpeg_location()
@@ -105,6 +110,9 @@ class DownloadEngine:
         self.max_concurrent = 3
         self._active_count = 0
         self._cond = threading.Condition()
+        # Protect task/worker bookkeeping shared by the UI and worker threads.
+        self._state_lock = threading.RLock()
+        self._resume_requested = set()
 
         # User settings
         self.cookiefile = ""
@@ -157,13 +165,44 @@ class DownloadEngine:
         """Save audio downloads into a Music/ subfolder."""
         self.audio_subfolder = bool(enabled)
 
+    @staticmethod
+    def _normalize_task_url(url):
+        """Normalize a URL conservatively for duplicate-task checks."""
+        return str(url or '').strip().rstrip('/')
+
+    def find_active_task(self, url):
+        """Return the task ID already downloading this exact URL, if any.
+
+        Query strings are preserved because some sites use them as meaningful
+        identifiers or signed access tokens. Completed/cancelled workers are
+        not considered active.
+        """
+        normalized = self._normalize_task_url(url)
+        if not normalized:
+            return None
+        with self._state_lock:
+            for task_id, params in list(self._task_params.items()):
+                if self._normalize_task_url(params.get('url')) != normalized:
+                    continue
+                worker = self.active_downloads.get(task_id)
+                if (worker is not None and worker.is_alive()
+                        and not self._cancel_flags.get(task_id, False)
+                        and task_id not in self._completed):
+                    return task_id
+        return None
+
     # ==================== Concurrency slots ====================
 
-    def _acquire_slot(self):
+    def _acquire_slot(self, task_id=None):
         with self._cond:
             while self._active_count >= self.max_concurrent:
+                if task_id is not None and self._cancel_flags.get(task_id):
+                    return False
                 self._cond.wait()
+            if task_id is not None and self._cancel_flags.get(task_id):
+                return False
             self._active_count += 1
+            return True
 
     def _release_slot(self):
         with self._cond:
@@ -351,19 +390,30 @@ class DownloadEngine:
         return self._spawn_worker(task_id)
 
     def _spawn_worker(self, task_id):
-        thread = threading.Thread(
-            target=self._worker, args=(task_id,), daemon=True
-        )
-        thread.start()
-        self.active_downloads[task_id] = thread
-        return thread
+        """Start at most one worker per task; register it before it can run."""
+        with self._state_lock:
+            current = self.active_downloads.get(task_id)
+            if current is not None and current.is_alive():
+                return current
+            thread = threading.Thread(
+                target=self._worker, args=(task_id,), daemon=True,
+                name=f'HikmahYT-download-{str(task_id)[:40]}',
+            )
+            self.active_downloads[task_id] = thread
+            thread.start()
+            return thread
 
     def _worker(self, task_id):
-        params = self._task_params.get(task_id)
+        with self._state_lock:
+            params = self._task_params.get(task_id)
         if params is None:
             return
 
-        self._acquire_slot()
+        if not self._acquire_slot(task_id):
+            with self._state_lock:
+                if self.active_downloads.get(task_id) is threading.current_thread():
+                    self.active_downloads.pop(task_id, None)
+            return
         try:
             if self._cancel_flags.get(task_id):
                 return
@@ -377,8 +427,18 @@ class DownloadEngine:
                 self._run_video(task_id, params)
         finally:
             self._release_slot()
-            if self.active_downloads.get(task_id) is threading.current_thread():
-                self.active_downloads.pop(task_id, None)
+            should_resume = False
+            with self._state_lock:
+                if self.active_downloads.get(task_id) is threading.current_thread():
+                    self.active_downloads.pop(task_id, None)
+                    should_resume = (
+                        task_id in self._resume_requested
+                        and not self._cancel_flags.get(task_id, False)
+                        and not self._pause_flags.get(task_id, False)
+                    )
+                    self._resume_requested.discard(task_id)
+            if should_resume:
+                self._spawn_worker(task_id)
 
     # ==================== Option builders ====================
 
@@ -429,14 +489,16 @@ class DownloadEngine:
         ):
             pps.append({'key': 'FFmpegVideoRemuxer', 'remux': container})
 
-        if params.get('download_thumb') or params.get('embed_meta'):
-            if params.get('embed_meta'):
-                pps.append({'key': 'EmbedThumbnail'})
-            else:
-                pps.append({
-                    'key': 'FFmpegThumbnailsConvertor',
-                    'format': 'jpg',
-                })
+        if params.get('download_thumb'):
+            pps.append({
+                'key': 'FFmpegThumbnailsConvertor',
+                'format': 'jpg',
+            })
+
+        # Metadata embedding does not imply thumbnail embedding. yt-dlp's
+        # EmbedThumbnail postprocessor is only needed when explicitly requested.
+        if params.get('embed_thumbnail'):
+            pps.append({'key': 'EmbedThumbnail'})
 
         # Subtitle format conversion (SRT / VTT / ASS / LRC)
         sub_format = str(params.get('sub_format', '')).lower()
@@ -466,7 +528,7 @@ class DownloadEngine:
             if params.get('embed_subs'):
                 ydl_opts['embedsubs'] = True
 
-        if params.get('download_thumb') or params.get('embed_meta'):
+        if params.get('download_thumb') or params.get('embed_thumbnail'):
             ydl_opts['writethumbnail'] = True
 
         if params.get('embed_meta'):
@@ -578,7 +640,9 @@ class DownloadEngine:
                     if self._pause_flags.get(task_id):
                         self._report_paused(task_id)
                         return
-                    ydl.download([url])
+                    result = ydl.download([url])
+                    if result not in (None, 0):
+                        raise RuntimeError(f'yt-dlp exited with status {result}')
                 return
 
             except yt_dlp.utils.DownloadCancelled:
@@ -599,64 +663,73 @@ class DownloadEngine:
             self.callbacks['on_error'](str(last_error), task_id)
 
     def _run_playlist(self, task_id, params):
+        """Download a playlist, trying fallback formats after format failures."""
         url = params['url']
-        format_id = params['format_id']
-        audio_only = params['audio_only']
-        quality = params['quality']
-        selected_indices = params.get('selected_indices')
-
-        attempts = self._build_attempts(format_id, audio_only, quality)
+        attempts = self._build_attempts(
+            params['format_id'], params['audio_only'], params['quality']
+        )
         pps = self._build_postprocessors(params)
         needs_pp = bool(pps) or any('+' in (fmt or '') for fmt in attempts)
         self._uses_postprocessor[task_id] = needs_pp
+        selected_indices = params.get('selected_indices')
+        range_str = str(params.get('range_str', '') or '').strip()
+        last_error = None
 
-        try:
-            fmt = attempts[0]
-
-            ydl_opts = base_ydl_opts(
-                format=fmt,
-                outtmpl=self._build_outtmpl(params),
-                progress_hooks=[
-                    lambda d: self._progress_hook(d, task_id)
-                ],
-            )
-
-            self._apply_settings(ydl_opts)
-            self._apply_format_opts(ydl_opts, params)
-            if pps:
-                ydl_opts['postprocessors'] = pps
-
-            mf = self._build_match_filter(params)
-            if mf is not None:
-                ydl_opts['match_filter'] = mf
-
-            if needs_pp:
-                ydl_opts['postprocessor_hooks'] = [
-                    lambda d: self._postproc_hook(d, task_id)
-                ]
-
-            range_str = str(params.get('range_str', '') or '').strip()
-            if range_str:
-                ydl_opts['playlist_items'] = range_str
-            elif selected_indices:
-                ydl_opts['playlist_items'] = ','.join(
-                    str(i) for i in selected_indices
+        for fmt in attempts:
+            try:
+                ydl_opts = base_ydl_opts(
+                    format=fmt,
+                    outtmpl=self._build_outtmpl(params),
+                    progress_hooks=[lambda d: self._progress_hook(d, task_id)],
                 )
+                self._apply_settings(ydl_opts)
+                self._apply_format_opts(ydl_opts, params)
+                if pps:
+                    ydl_opts['postprocessors'] = pps
 
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                if self._cancel_flags.get(task_id):
-                    return
+                mf = self._build_match_filter(params)
+                if mf is not None:
+                    ydl_opts['match_filter'] = mf
+                if needs_pp:
+                    ydl_opts['postprocessor_hooks'] = [
+                        lambda d: self._postproc_hook(d, task_id)
+                    ]
+
+                if range_str:
+                    ydl_opts['playlist_items'] = range_str
+                elif selected_indices:
+                    ydl_opts['playlist_items'] = ','.join(
+                        str(i) for i in selected_indices
+                    )
+
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    if self._cancel_flags.get(task_id):
+                        return
+                    if self._pause_flags.get(task_id):
+                        self._report_paused(task_id)
+                        return
+                    result = ydl.download([url])
+                    if result not in (None, 0):
+                        raise RuntimeError(f'yt-dlp exited with status {result}')
+                return
+            except yt_dlp.utils.DownloadCancelled:
                 if self._pause_flags.get(task_id):
                     self._report_paused(task_id)
-                    return
-                ydl.download([url])
+                return
+            except Exception as exc:
+                last_error = exc
+                message = str(exc).lower()
+                if 'ffmpeg' in message and any(
+                    word in message for word in ('not', 'missing', 'install')
+                ):
+                    last_error = (
+                        'ffmpeg is required to merge video + audio. '
+                        'Install ffmpeg or choose a combined format.'
+                    )
+                    break
 
-        except yt_dlp.utils.DownloadCancelled:
-            if self._pause_flags.get(task_id):
-                self._report_paused(task_id)
-        except Exception as e:
-            if self.callbacks['on_error']:
-                self.callbacks['on_error'](str(e), task_id)
+        if last_error is not None and self.callbacks['on_error']:
+            self.callbacks['on_error'](str(last_error), task_id)
 
     def _build_attempts(self, format_id, audio_only, quality):
         """Return a list of format selector strings (tried in order).
@@ -715,13 +788,20 @@ class DownloadEngine:
                 'filename': d.get('filename', ''),
             }
 
-            if progress_data['total_bytes'] > 0:
-                progress_data['progress'] = (
-                    progress_data['downloaded_bytes']
-                    / progress_data['total_bytes']
-                ) * 100
+            try:
+                total_bytes = max(0, int(progress_data['total_bytes'] or 0))
+                downloaded_bytes = max(0, int(progress_data['downloaded_bytes'] or 0))
+            except (TypeError, ValueError, OverflowError):
+                total_bytes = downloaded_bytes = 0
+            progress_data['total_bytes'] = total_bytes
+            progress_data['downloaded_bytes'] = downloaded_bytes
+            if total_bytes > 0:
+                progress_data['progress'] = min(100.0, max(
+                    0.0, (downloaded_bytes / total_bytes) * 100.0
+                ))
             else:
-                progress_data['progress'] = 0
+                # Unknown-size streams should not report NaN/negative progress.
+                progress_data['progress'] = 0.0
 
             self.callbacks['on_progress'](progress_data)
 
@@ -766,40 +846,60 @@ class DownloadEngine:
     # ==================== Control ====================
 
     def pause_download(self, task_id):
-        """Pause a download (the partial file is kept for resuming)."""
-        if task_id not in self._task_params:
-            return False
-        self._pause_flags[task_id] = True
+        """Pause a download; its partial file remains available for resuming."""
+        with self._state_lock:
+            if task_id not in self._task_params or task_id in self._completed:
+                return False
+            self._pause_flags[task_id] = True
+        with self._cond:
+            self._cond.notify_all()
         return True
 
     def resume_download(self, task_id):
-        """Resume a paused download from where it left off."""
-        if task_id not in self._task_params:
-            return False
-        if not self._pause_flags.get(task_id):
-            return False
-        self._pause_flags[task_id] = False
-        self._completed.discard(task_id)
+        """Resume safely, waiting for the previous worker to exit if necessary."""
+        with self._state_lock:
+            if task_id not in self._task_params or not self._pause_flags.get(task_id):
+                return False
+            self._pause_flags[task_id] = False
+            self._completed.discard(task_id)
+            current = self.active_downloads.get(task_id)
+            if current is not None and current.is_alive():
+                # The old worker is unwinding from DownloadCancelled. Its finally
+                # block will start the replacement after it releases the slot.
+                self._resume_requested.add(task_id)
+                return True
         self._spawn_worker(task_id)
         return True
 
     def cancel_download(self, task_id):
-        """Cancel a download."""
-        self._cancel_flags[task_id] = True
-        self._pause_flags[task_id] = False
+        """Cancel a download and wake workers waiting for a concurrency slot."""
+        with self._state_lock:
+            self._cancel_flags[task_id] = True
+            self._pause_flags[task_id] = False
+            self._resume_requested.discard(task_id)
+        with self._cond:
+            self._cond.notify_all()
 
     def retry_download(self, task_id):
-        """Restart a failed download from where it left off."""
-        if task_id not in self._task_params:
-            return False
-        self._cancel_flags[task_id] = False
-        self._pause_flags[task_id] = False
-        self._completed.discard(task_id)
+        """Retry a failed/cancelled task without creating duplicate workers."""
+        with self._state_lock:
+            if task_id not in self._task_params:
+                return False
+            self._cancel_flags[task_id] = False
+            self._pause_flags[task_id] = False
+            self._completed.discard(task_id)
+            current = self.active_downloads.get(task_id)
+            if current is not None and current.is_alive():
+                return False
         self._spawn_worker(task_id)
         return True
 
     def cancel_all(self):
-        """Cancel all active downloads."""
-        for task_id in self._cancel_flags:
-            self._cancel_flags[task_id] = True
-            self._pause_flags[task_id] = False
+        """Cancel all known tasks and wake workers waiting for a slot."""
+        with self._state_lock:
+            for task_id in list(self._cancel_flags):
+                self._cancel_flags[task_id] = True
+                self._pause_flags[task_id] = False
+            self._resume_requested.clear()
+        with self._cond:
+            self._cond.notify_all()

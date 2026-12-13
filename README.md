@@ -1,7 +1,7 @@
 # ▶ HikmahYT Pro - Modern Video Downloader
 
-![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)
-![Version](https://img.shields.io/badge/Version-v5%20Pro-orange.svg)
+![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)
+![Version](https://img.shields.io/badge/Version-v6.1.0-orange.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 A beautiful, modern video downloader with a smooth dark UI, playlist support,
@@ -41,6 +41,9 @@ Music, Internet Archive & more. Paste any URL.
 - ⚡ **Concurrent Downloads** — 1–6 parallel downloads with
   pause / resume / retry / cancel
 - 📊 **Real-time Progress** — live speed, ETA, and percentage per download
+- 🕘 **Persistent Download History** — SQLite-backed status and progress across restarts
+- ♻️ **Recovery Actions** — filter history, retry interrupted/failed tasks, open existing output files, and remove history records without deleting media
+- 🛑 **Duplicate Download Guard** — warns before the same URL is started twice while its task is active; URL query strings are preserved to avoid merging distinct signed links
 - 🎨 **Modern Dark/Light UI** — smooth interface with hover effects
 - 📁 **Custom Save Location**, custom filename templates, per-download folder
   naming
@@ -50,7 +53,7 @@ Music, Internet Archive & more. Paste any URL.
 ## 🚀 Installation
 
 ### Option A — Prebuilt Windows app (recommended)
-1. Download the latest release zip (`HikmahYT-v5-pro-win64.zip`) from the
+1. Download the latest release zip (`HikmahYT-v6.1.0-win64.zip`) from the
    [Releases](https://github.com/mdabusaleh1/HikmahYT/releases) page.
 2. Extract the zip anywhere (e.g. `C:\Programs\HikmahYT` or your Desktop).
 3. Run `HikmahYT.exe`. No Python or other software is required.
@@ -116,12 +119,15 @@ python main.py
 ### Switch theme
 - **Settings** → **Theme Mode** → `Dark`, `Light`, or `System`.
 
-### View completed downloads
-- The **Downloads** page lists finished files; **Open Folder** jumps to them.
+### View downloads and recover tasks
+- The **Downloads** page lists finished files and a persistent history panel.
+- Filter history by status, retry interrupted/failed tasks, open existing output files, or remove a history record. Removing history does not delete the downloaded media.
+- Interrupted tasks are not automatically restarted; use **Retry** so you stay in control. Whether a partial file resumes depends on the source and yt-dlp's support.
+- Starting the exact same URL while it is already active triggers a warning. The check is intentionally conservative and does not try to infer equivalence between different URL forms.
 
 ## 📦 Build (Windows)
 
-Requires Python 3.10+ with PyInstaller.
+Building from source requires Python 3.10+. PyInstaller is installed from `requirements-build.txt`.
 
 ```bash
 build.bat
@@ -135,7 +141,7 @@ python -m PyInstaller --noconfirm --clean HikmahYT.spec
 ```
 
 The executable is written to `dist\HikmahYT\HikmahYT.exe` and packaged as
-`dist\HikmahYT-v5-pro-win64.zip`. The build bundles yt-dlp (with all
+`dist\HikmahYT-v6.1.0-win64.zip`. The build bundles yt-dlp (with all
 extractors), an ffmpeg binary (via imageio-ffmpeg), and pycryptodomex for
 reliable YouTube signature deciphering — no runtime dependencies required.
 
@@ -163,3 +169,111 @@ Service and the copyright laws of your country.
 ## 🤝 License
 
 [MIT](LICENSE)
+
+## Phase 1 — Critical reliability fixes
+
+- Register download workers before starting them and prevent duplicate workers for a task.
+- Make pause/resume/retry/cancel transitions safer when a worker is still shutting down.
+- Wake queued workers when cancelling tasks so they do not wait indefinitely for a concurrency slot.
+- Apply playlist format fallback attempts and treat non-zero yt-dlp return codes as failures.
+- Keep metadata embedding independent from thumbnail download/embedding options.
+- Add regression tests under `tests/` (`python -m unittest discover -s tests -v`).
+
+The source was syntax-checked and the isolated regression tests passed in the development environment. A live download / Windows executable build still needs to be tested in an environment with the project dependencies installed.
+
+## Phase 2 — UI and Progress Stability
+
+- Engine callbacks are dispatched through a thread-safe queue and processed on Tk's main thread.
+- Closing the application marks the UI as closing, cancels active engine tasks, and stops event polling.
+- Progress values are normalized and clamped to the 0–100% range; unknown or malformed byte counts are handled safely.
+- Regression tests cover progress clamping and unknown-size downloads.
+
+Run tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+
+## Phase 3 — Download history persistence
+
+- Download metadata and lifecycle status are stored in SQLite in the user's application-data directory (`%LOCALAPPDATA%\HikmahYT\history.sqlite3` on Windows).
+- Progress is persisted in meaningful increments to avoid writing every UI tick.
+- Tasks left pending/downloading/paused on a later launch are marked `interrupted`. Partial media files are left in place for yt-dlp's normal resume behavior.
+- History repository API: `DownloadHistoryStore.list_all()`, `get(task_id)`, and `mark_interrupted()`.
+- Recovery is currently represented in the persistent history model; a dedicated history/retry screen and automatic retry of interrupted jobs are not yet included.
+
+Run tests with `python -m unittest discover -s tests -v`.
+
+## Phase 4 Notes
+- Added a status-filterable persistent history panel to the Downloads page.
+- Added Retry for saved interrupted/failed/cancelled tasks using persisted download options.
+- Added Open for existing output files and Remove for history-only deletion.
+- Added history repository delete/clear operations and regression tests.
+- Recovery is user-triggered; automatic resume is intentionally not enabled because source support for partial-file continuation varies.
+
+## Phase 6 — Download recovery and output verification
+
+- Explicitly enables yt-dlp continuation and avoids overwriting existing files, preserving partial `.part` files for supported resume flows.
+- Adds a small number of file-access retries for transient filesystem contention.
+- Before the UI reports a task as completed, a named output must exist, be a regular file, and have non-zero size. Missing/empty outputs are recorded as errors instead of false successes.
+- Verification never deletes partial files; recovery remains user-triggered from History because automatic resume support varies by site and format.
+- Added isolated tests for valid, missing, empty, directory, and unspecified output paths.
+
+Run `python -m unittest discover -s tests -v` to execute the regression suite. Live-site downloads and Windows executable packaging still require environment-level validation.
+
+
+## Phase 7 — Windows release preparation
+
+- Synchronized the application version, Windows executable version metadata, build script, CI workflow, README, and release archive name at `6.1.0`.
+- Separated PyInstaller build dependencies from runtime/source dependencies.
+- CI runs Python compilation, regression tests, and release configuration checks before building the Windows package.
+- Run `python scripts/check_release_config.py` locally to catch release version/artifact-name drift.
+- A successful source test run does not replace testing the packaged app on a clean Windows machine.
+
+
+## Phase 8 — Release artifact QA
+
+- Added `scripts/verify_release_artifact.py` to validate the distributable ZIP's CRC, root executable, `_internal` runtime folder, bundled FFmpeg executable, and archive paths.
+- GitHub Actions runs the artifact verifier after the Windows package is created; a malformed or incomplete ZIP now fails the workflow before publishing.
+- Added regression tests using synthetic ZIP files for missing files, missing FFmpeg, missing archives, and unsafe paths.
+- This automated check validates package structure only. A clean-Windows launch, real URL downloads, audio extraction, playlist, pause/resume/cancel, and history recovery still require manual integration testing.
+
+### Manual release smoke-test checklist
+
+Use a clean, supported Windows machine or VM and the extracted release ZIP. Check each item and record the Windows version, Python availability (should not be required), app version, and result.
+
+- [ ] Extract the ZIP and launch `HikmahYT.exe` without installing Python.
+- [ ] Confirm the Home page opens without a missing-module or missing-DLL error.
+- [ ] Analyze a public video URL and verify title, duration, thumbnail, and available formats.
+- [ ] Download one short video; verify the resulting file exists and plays.
+- [ ] Download audio-only and confirm the output audio plays.
+- [ ] Test a short playlist or two-item batch; verify per-item statuses and outputs.
+- [ ] Pause/resume and cancel a longer download; confirm status and output behavior.
+- [ ] Close and reopen the app; confirm history is retained and an interrupted item can be retried.
+- [ ] Test a URL requiring FFmpeg and confirm merge/conversion succeeds.
+- [ ] Confirm the app remains responsive during analysis, download, and shutdown.
+
+Do not publish a release as fully verified until the manual checks above have been run on Windows.
+
+## Phase 9 — Mocked engine integration QA
+
+- Added mocked integration tests that exercise the real engine orchestration
+  without making network requests or downloading copyrighted media.
+- Tests cover video option construction, non-zero yt-dlp exit-code fallback,
+  terminal failure reporting, playlist index selection, and playlist range
+  precedence.
+- Run `python -m unittest discover -s tests -v` before building a release.
+- These tests do not replace a live Windows smoke test: validate EXE startup,
+  a permitted test URL, FFmpeg merging, pause/resume/cancel, and recovery on a
+  clean Windows machine before publishing a release.
+
+## Phase 10 — Runtime diagnostics and release triage
+
+- Added `scripts/diagnose_runtime.py` to report Python/platform details, required package availability, FFmpeg discovery, and download-folder write access.
+- The diagnostic can print a report or save JSON with `python scripts/diagnose_runtime.py --json runtime-diagnostics.json`.
+- Added isolated tests for healthy/missing-dependency reports and writable-directory checks.
+- The script performs no network requests or downloads. Review the JSON report before sharing because it includes the local platform and Python executable path.
+- A passing diagnostic checks the current Python environment only; it does not certify the packaged EXE, GUI startup, or live media downloads. Windows clean-machine QA remains required.
+
+Run all automated tests with `python -m unittest discover -s tests -v`.
