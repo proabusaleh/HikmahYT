@@ -74,7 +74,7 @@ class ModernEntry(ctk.CTkFrame):
             master,
             fg_color=COLORS["bg_input"],
             corner_radius=DIMENSIONS["input_corner"],
-            border_width=2,
+            border_width=1,
             border_color=COLORS["border"],
             **kwargs
         )
@@ -110,7 +110,7 @@ class ModernEntry(ctk.CTkFrame):
     
     def _on_focus_in(self, event):
         self._focused = True
-        self.configure(border_color=COLORS["accent_primary"])
+        self.configure(border_color=COLORS["border_focus"])
     
     def _on_focus_out(self, event):
         self._focused = False
@@ -137,10 +137,10 @@ class AccentButton(ctk.CTkButton):
         
         color_map = {
             "primary": (COLORS["accent_primary"], COLORS["accent_secondary"]),
-            "blue": (COLORS["accent_blue"], "#2d8fd4"),
-            "green": (COLORS["accent_green"], "#27ae60"),
-            "purple": (COLORS["accent_purple"], "#8e44ad"),
-            "orange": (COLORS["accent_orange"], "#e55d2b"),
+            "blue": (COLORS["accent_blue"], "#2586BD"),
+            "green": (COLORS["accent_green"], "#209A70"),
+            "purple": (COLORS["accent_purple"], "#8D68D7"),
+            "orange": (COLORS["accent_orange"], "#B96527"),
             "dark": (COLORS["bg_card"], COLORS["bg_card_hover"]),
         }
         
@@ -155,12 +155,13 @@ class AccentButton(ctk.CTkButton):
             master,
             text=display_text,
             command=command,
-            font=("Segoe UI Semibold", font_size),
+            font=("Segoe UI", font_size, "bold"),
             fg_color=fg_color,
             hover_color=hover_color,
             corner_radius=DIMENSIONS["button_corner"],
             height=height,
             text_color="white",
+            border_spacing=12,
             **kwargs
         )
 
@@ -202,16 +203,10 @@ class ModernCard(ctk.CTkFrame):
         self.bind("<Leave>", self._on_leave)
     
     def _on_enter(self, event):
-        self.configure(
-            fg_color=COLORS["bg_card_hover"],
-            border_color=COLORS["accent_primary"]
-        )
+        self.configure(fg_color=COLORS["bg_card_hover"])
     
     def _on_leave(self, event):
-        self.configure(
-            fg_color=COLORS["bg_card"],
-            border_color=COLORS["border"]
-        )
+        self.configure(fg_color=COLORS["bg_card"])
 
 
 class VideoInfoCard(ctk.CTkFrame):
@@ -222,6 +217,8 @@ class VideoInfoCard(ctk.CTkFrame):
             master,
             fg_color=COLORS["bg_card"],
             corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
             **kwargs
         )
         
@@ -367,7 +364,9 @@ class ProgressCard(ctk.CTkFrame):
         super().__init__(
             master,
             fg_color=COLORS["bg_card"],
-            corner_radius=12,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
             **kwargs
         )
         
@@ -398,7 +397,7 @@ class ProgressCard(ctk.CTkFrame):
             top_row,
             text="⏳ Preparing...",
             font=("Segoe UI", 11),
-            text_color=COLORS["accent_orange"],
+            text_color=COLORS["warning"],
         )
         self.status_label.pack(side="right")
         
@@ -549,7 +548,7 @@ class ProgressCard(ctk.CTkFrame):
         if status == "downloading":
             self.status_label.configure(
                 text="⬇️ Downloading",
-                text_color=COLORS["accent_blue"]
+                text_color=COLORS["info"]
             )
             self._is_paused = False
             self.toggle_btn.configure(
@@ -579,7 +578,7 @@ class ProgressCard(ctk.CTkFrame):
         elif status == "finished":
             self.status_label.configure(
                 text="✅ Complete",
-                text_color=COLORS["accent_green"]
+                text_color=COLORS["success"]
             )
             self.progress_bar.configure(progress_color=COLORS["accent_green"])
             self.progress_bar.set(1.0)
@@ -620,8 +619,10 @@ class PlaylistItemCard(ctk.CTkFrame):
         super().__init__(
             master,
             fg_color=COLORS["bg_secondary"],
-            corner_radius=10,
+            corner_radius=12,
             height=50,
+            border_width=1,
+            border_color=COLORS["border"],
             **kwargs
         )
         self.pack_propagate(False)
@@ -707,13 +708,13 @@ class SidebarButton(ctk.CTkButton):
             master,
             text=f"  {icon}   {text}",
             command=command,
-            font=("Segoe UI Semibold", 13),
-            fg_color=COLORS["accent_primary"] if active else "transparent",
+            font=("Segoe UI", 13, "bold" if active else "normal"),
+            fg_color=COLORS["bg_card_hover"] if active else "transparent",
             hover_color=COLORS["bg_card_hover"],
-            corner_radius=10,
-            height=45,
+            corner_radius=12,
+            height=48,
             anchor="w",
-            text_color=COLORS["text_primary"] if active else COLORS["text_secondary"],
+            text_color=COLORS["text_accent"] if active else COLORS["text_secondary"],
             **kwargs
         )
     
@@ -721,13 +722,15 @@ class SidebarButton(ctk.CTkButton):
         self._active = active
         if active:
             self.configure(
-                fg_color=COLORS["accent_primary"],
-                text_color=COLORS["text_primary"]
+                fg_color=COLORS["bg_card_hover"],
+                text_color=COLORS["text_accent"],
+                font=("Segoe UI", 13, "bold"),
             )
         else:
             self.configure(
                 fg_color="transparent",
-                text_color=COLORS["text_secondary"]
+                text_color=COLORS["text_secondary"],
+                font=("Segoe UI", 13),
             )
 
 

@@ -143,9 +143,11 @@ class HikmahYTApp(ctk.CTk):
         self.content_area = ctk.CTkFrame(
             main_container,
             fg_color=COLORS["bg_main"],
-            corner_radius=20,
+            corner_radius=24,
+            border_width=1,
+            border_color=COLORS["border"],
         )
-        self.content_area.pack(side="right", fill="both", expand=True, padx=(0, 10), pady=10)
+        self.content_area.pack(side="right", fill="both", expand=True, padx=(0, 12), pady=12)
         
         # Pages
         self.pages = {}
@@ -164,7 +166,7 @@ class HikmahYTApp(ctk.CTk):
             fg_color=COLORS["bg_dark"],
             width=DIMENSIONS["sidebar_width"],
         )
-        sidebar.pack(side="left", fill="y", padx=(10, 5), pady=10)
+        sidebar.pack(side="left", fill="y", padx=(12, 8), pady=12)
         sidebar.pack_propagate(False)
         
         # Logo
@@ -177,7 +179,7 @@ class HikmahYTApp(ctk.CTk):
             text="Download with Wisdom",
             font=("Segoe UI", 11),
             text_color=COLORS["text_muted"],
-        ).pack(pady=(0, 30))
+        ).pack(pady=(0, 34))
         
         # Navigation buttons
         nav_items = [
@@ -234,7 +236,7 @@ class HikmahYTApp(ctk.CTk):
         ctk.CTkLabel(
             header,
             text="Download Video",
-            font=("Segoe UI", 26, "bold"),
+            font=FONTS["heading"],
             text_color=COLORS["text_primary"],
         ).pack(anchor="w")
         
@@ -249,7 +251,9 @@ class HikmahYTApp(ctk.CTk):
         mode_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         mode_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -341,7 +345,9 @@ class HikmahYTApp(ctk.CTk):
         input_section = ctk.CTkFrame(
             self.home_video_section,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         input_section.pack(fill="x", pady=(0, 15))
         
@@ -451,7 +457,7 @@ class HikmahYTApp(ctk.CTk):
             self.loading_frame,
             text="⏳ Fetching video information...",
             font=("Segoe UI", 14),
-            text_color=COLORS["accent_blue"],
+            text_color=COLORS["info"],
         )
         self.loading_label.pack(pady=20)
         
@@ -479,7 +485,9 @@ class HikmahYTApp(ctk.CTk):
         pl_input_card = ctk.CTkFrame(
             self.home_playlist_section,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         pl_input_card.pack(fill="x", pady=(0, 15))
         
@@ -538,7 +546,9 @@ class HikmahYTApp(ctk.CTk):
         search_card = ctk.CTkFrame(
             self.home_search_section,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         search_card.pack(fill="x", pady=(0, 15))
         
@@ -819,7 +829,9 @@ class HikmahYTApp(ctk.CTk):
         loc_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         loc_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -859,7 +871,9 @@ class HikmahYTApp(ctk.CTk):
         appear_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         appear_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -903,7 +917,9 @@ class HikmahYTApp(ctk.CTk):
         concurrent_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         concurrent_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -954,7 +970,9 @@ class HikmahYTApp(ctk.CTk):
         net_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         net_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -1123,7 +1141,9 @@ class HikmahYTApp(ctk.CTk):
         about_card = ctk.CTkFrame(
             scroll,
             fg_color=COLORS["bg_card"],
-            corner_radius=15,
+            corner_radius=DIMENSIONS["card_corner"],
+            border_width=1,
+            border_color=COLORS["border"],
         )
         about_card.pack(fill="x", padx=25, pady=(0, 15))
         
@@ -1278,7 +1298,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.home_playlist_status.configure(
             text="⏳ Loading playlist...",
-            text_color=COLORS["accent_blue"]
+            text_color=COLORS["info"]
         )
         self.home_playlist_load_btn.configure(state="disabled", text="⏳  Loading...")
         
@@ -1511,7 +1531,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.search_status.configure(
             text="⏳ Searching...",
-            text_color=COLORS["accent_blue"],
+            text_color=COLORS["info"],
         )
         self.search_btn.configure(state="disabled", text="⏳  Searching...")
         self.engine.search(query)
@@ -1536,7 +1556,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.search_status.configure(
             text=f"✅ Found {len(results)} results",
-            text_color=COLORS["accent_green"],
+            text_color=COLORS["success"],
         )
         
         for res in results:
@@ -2202,7 +2222,7 @@ class HikmahYTApp(ctk.CTk):
             info_frame,
             text="Downloaded successfully",
             font=("Segoe UI", 11),
-            text_color=COLORS["accent_green"],
+            text_color=COLORS["success"],
             anchor="w",
         ).pack(anchor="w")
     
@@ -2221,7 +2241,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.playlist_status.configure(
             text="⏳ Loading playlist...",
-            text_color=COLORS["accent_blue"]
+            text_color=COLORS["info"]
         )
         self.playlist_fetch_btn.configure(state="disabled", text="⏳  Loading...")
         
@@ -2264,7 +2284,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.playlist_status_label.configure(
             text=f"✅ Loaded {count} videos",
-            text_color=COLORS["accent_green"]
+            text_color=COLORS["success"]
         )
         
         # Playlist info card
@@ -2610,7 +2630,7 @@ class HikmahYTApp(ctk.CTk):
         
         self.playlist_status_label.configure(
             text=f"⬇️ Downloading {len(selected)} videos...",
-            text_color=COLORS["accent_blue"]
+            text_color=COLORS["info"]
         )
         
         # Create progress card on home
@@ -2768,10 +2788,10 @@ class HikmahYTApp(ctk.CTk):
     def _set_status(self, text, status_type=""):
         """Update the status label."""
         color_map = {
-            "success": COLORS["accent_green"],
+            "success": COLORS["success"],
             "error": COLORS["error"],
             "warning": COLORS["warning"],
-            "info": COLORS["accent_blue"],
+            "info": COLORS["info"],
             "": COLORS["text_muted"],
         }
         
