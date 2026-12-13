@@ -29,6 +29,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-build.txt
 
+      - name: Run regression tests and release configuration checks
+        shell: cmd
+        run: |
+          python -m compileall -q .
+          python -m unittest discover -s tests -v
+          python scripts\check_release_config.py
+          python -m unittest tests.test_release_artifact -v
+
       - name: Build with PyInstaller
         shell: cmd
         run: build.bat
@@ -37,10 +45,12 @@ jobs:
         shell: cmd
         run: |
           if not exist "dist\HikmahYT\HikmahYT.exe" exit /b 1
-          if not exist "dist\HikmahYT-v5-pro-win64.zip" exit /b 1
+          if not exist "dist\HikmahYT-v6.1.0-win64.zip" exit /b 1
+          python scripts\verify_release_artifact.py "dist\HikmahYT-v6.1.0-win64.zip"
+          if errorlevel 1 exit /b 1
           echo Artifacts OK
           dir /s /b dist\HikmahYT\HikmahYT.exe
-          dir /b dist\HikmahYT-v5-pro-win64.zip
+          dir /b dist\HikmahYT-v6.1.0-win64.zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -51,7 +61,7 @@ jobs:
             ## HikmahYT Pro - Windows release
 
             ### Install
-            1. Download **HikmahYT-v5-pro-win64.zip**
+            1. Download **HikmahYT-v6.1.0-win64.zip**
             2. Extract it anywhere (keep the whole `HikmahYT` folder together)
             3. Run `HikmahYT.exe` — no Python or other software required
 
@@ -63,5 +73,5 @@ jobs:
             - Bundled yt-dlp (all extractors), ffmpeg, pycryptodomex
             - Full usage guide, troubleshooting and legal notice in the repo `README.md`
           files: |
-            dist/HikmahYT-v5-pro-win64.zip
+            dist/HikmahYT-v6.1.0-win64.zip
           fail_on_unmatched_files: true

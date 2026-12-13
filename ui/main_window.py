@@ -4,7 +4,9 @@ The heart of the application
 """
 
 import os
+import queue
 import threading
+import time
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
 
@@ -16,13 +18,15 @@ from ui.widgets import (
     DownloadOptionsBar,
 )
 from downloader import DownloadEngine
+from utils.history_store import DownloadHistoryStore
+from utils.file_validation import validate_output_file
 from utils.helpers import (
     is_valid_url, is_playlist_url, format_size,
     format_duration, format_views, get_default_download_path,
     get_site_name
 )
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "6.1.0"
 
 
 class HikmahYTApp(ctk.CTk):
@@ -42,12 +46,32 @@ class HikmahYTApp(ctk.CTk):
         
         # Initialize engine
         self.engine = DownloadEngine()
-        self.engine.set_callback('on_progress', self._on_progress)
-        self.engine.set_callback('on_complete', self._on_complete)
-        self.engine.set_callback('on_error', self._on_error)
-        self.engine.set_callback('on_info', self._on_info_received)
-        self.engine.set_callback('on_playlist_info', self._on_playlist_info)
-        self.engine.set_callback('on_search', self._on_search_results)
+        self.history_store = DownloadHistoryStore()
+        # Mark tasks left in-flight by a previous process for explicit recovery.
+        self.history_store.mark_interrupted()
+        try:
+            saved_limit_kb = int(
+                self.history_store.get_setting("download_speed_limit_kb", "0")
+            )
+        except (TypeError, ValueError):
+            saved_limit_kb = 0
+        self.engine.set_limit_rate(max(0, saved_limit_kb) * 1024)
+        self._auto_resume_enabled = (
+            self.history_store.get_setting("auto_resume_interrupted", "false").lower()
+            == "true"
+        )
+        self._history_progress = {}
+        self._history_status = {}
+        # Worker threads must never call Tkinter APIs directly. Engine callbacks
+        # are queued and drained by a timer running on the UI/main thread.
+        self._ui_events = queue.SimpleQueue()
+        self._closing = False
+        self.engine.set_callback('on_progress', lambda *a: self._queue_ui_event(self._on_progress, *a))
+        self.engine.set_callback('on_complete', lambda *a: self._queue_ui_event(self._on_complete, *a))
+        self.engine.set_callback('on_error', lambda *a: self._queue_ui_event(self._on_error, *a))
+        self.engine.set_callback('on_info', lambda *a: self._queue_ui_event(self._on_info_received, *a))
+        self.engine.set_callback('on_playlist_info', lambda *a: self._queue_ui_event(self._on_playlist_info, *a))
+        self.engine.set_callback('on_search', lambda *a: self._queue_ui_event(self._on_search_results, *a))
         
         # State
         self.current_page = "home"
@@ -67,8 +91,48 @@ class HikmahYTApp(ctk.CTk):
         # Build UI
         self._build_ui()
         
-        # Watch the clipboard for URLs
+        # Watch the clipboard for URLs and dispatch worker events on the UI thread.
+        self.protocol('WM_DELETE_WINDOW', self._on_window_close)
+        self.after(50, self._drain_ui_events)
         self.after(1200, self._start_clipboard_polling)
+        if self._auto_resume_enabled:
+            self.after(750, self._resume_interrupted_at_startup)
+
+    def _queue_ui_event(self, callback, *args):
+        """Queue a worker result without touching Tk from the worker thread."""
+        if not self._closing:
+            self._ui_events.put((callback, args))
+
+    def _drain_ui_events(self):
+        """Run queued engine callbacks on Tk's main thread."""
+        if self._closing:
+            return
+        # Bound work per tick so a burst of progress updates cannot freeze UI.
+        for _ in range(200):
+            try:
+                callback, args = self._ui_events.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback(*args)
+            except Exception as exc:
+                # Keep the dispatcher alive if a single UI event fails.
+                try:
+                    self._set_status(f'UI update failed: {str(exc)[:100]}', 'error')
+                except Exception:
+                    pass
+        if not self._closing:
+            self.after(50, self._drain_ui_events)
+
+    def _on_window_close(self):
+        """Stop background work and prevent callbacks after the window closes."""
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            self.engine.cancel_all()
+        finally:
+            self.destroy()
     
     def _center_window(self):
         """Center the window on screen."""
@@ -637,7 +701,24 @@ class HikmahYTApp(ctk.CTk):
         ).pack(pady=(5, 0))
         
         self.downloads_empty.pack(fill="x", padx=25)
-        
+
+        # Persistent history / recovery panel (survives application restarts).
+        history_header = ctk.CTkFrame(scroll, fg_color="transparent")
+        history_header.pack(fill="x", padx=25, pady=(18, 8))
+        ctk.CTkLabel(
+            history_header, text="🕘  Download History",
+            font=("Segoe UI", 18, "bold"), text_color=COLORS["text_primary"],
+        ).pack(side="left")
+        self.history_filter = ctk.CTkOptionMenu(
+            history_header, values=["All", "Downloading", "Completed", "Failed", "Interrupted", "Cancelled"],
+            command=lambda _value: self._refresh_history_panel(), width=145,
+        )
+        self.history_filter.set("All")
+        self.history_filter.pack(side="right")
+        self.history_panel = ctk.CTkFrame(scroll, fg_color="transparent")
+        self.history_panel.pack(fill="x", padx=25, pady=(0, 25))
+        self._refresh_history_panel()
+
         # Hide the parallel section until downloads actually start
         self._refresh_downloads_section()
     
@@ -881,6 +962,44 @@ class HikmahYTApp(ctk.CTk):
         )
         self.concurrent_menu.set(str(self.engine.max_concurrent))
         self.concurrent_menu.pack(side="right")
+
+        # Recovery
+        recovery_card = ctk.CTkFrame(
+            scroll,
+            fg_color=COLORS["bg_card"],
+            corner_radius=15,
+        )
+        recovery_card.pack(fill="x", padx=25, pady=(0, 15))
+
+        recovery_inner = ctk.CTkFrame(recovery_card, fg_color="transparent")
+        recovery_inner.pack(fill="x", padx=20, pady=20)
+
+        ctk.CTkLabel(
+            recovery_inner,
+            text="♻️  Download Recovery",
+            font=("Segoe UI Semibold", 16),
+            text_color=COLORS["text_primary"],
+        ).pack(anchor="w", pady=(0, 8))
+
+        ctk.CTkLabel(
+            recovery_inner,
+            text="Resume interrupted downloads automatically after startup",
+            font=("Segoe UI", 12),
+            text_color=COLORS["text_muted"],
+        ).pack(anchor="w", pady=(0, 10))
+
+        self.auto_resume_var = ctk.BooleanVar(value=self._auto_resume_enabled)
+        ctk.CTkCheckBox(
+            recovery_inner,
+            text="Automatically resume interrupted downloads",
+            variable=self.auto_resume_var,
+            command=self._toggle_auto_resume,
+            font=("Segoe UI", 13),
+            fg_color=COLORS["accent_primary"],
+            hover_color=COLORS["accent_secondary"],
+            border_color=COLORS["border"],
+            text_color=COLORS["text_secondary"],
+        ).pack(anchor="w")
         
         # Download Options (network + filenames)
         net_card = ctk.CTkFrame(
@@ -1111,6 +1230,8 @@ class HikmahYTApp(ctk.CTk):
             btn.set_active(pid == page_id)
         
         self.current_page = page_id
+        if page_id == "downloads":
+            self._refresh_history_panel()
     
     # ==================== URL Actions ====================
     
@@ -1351,8 +1472,11 @@ class HikmahYTApp(ctk.CTk):
         if not url:
             self._batch_fetch_next()
             return
+        if self._warn_if_url_active(url):
+            self._batch_fetch_next()
+            return
         
-        task_id = f"{title}_{self.download_count}"
+        task_id = f"{title}_{self.download_count}_{time.time_ns()}"
         self.download_count += 1
         
         self._create_progress_cards(task_id, title)
@@ -1376,6 +1500,7 @@ class HikmahYTApp(ctk.CTk):
             task_id=task_id,
             **opts,
         )
+        self._persist_history(task_id, 'downloading', progress=0)
         
         self._scroll_home_to_bottom()
         self._batch_fetch_next()
@@ -1540,7 +1665,7 @@ class HikmahYTApp(ctk.CTk):
             return
         settings, opts = self._current_download_settings()
         
-        task_id = f"{title}_{self.download_count}"
+        task_id = f"{title}_{self.download_count}_{time.time_ns()}"
         self.download_count += 1
         
         self._create_progress_cards(task_id, title)
@@ -1670,6 +1795,205 @@ class HikmahYTApp(ctk.CTk):
     
     # ==================== Download ====================
     
+    def _refresh_history_panel(self):
+        """Render persisted history with status filters and recovery actions."""
+        panel = getattr(self, "history_panel", None)
+        if panel is None or not panel.winfo_exists():
+            return
+        for child in panel.winfo_children():
+            child.destroy()
+        try:
+            selected = self.history_filter.get()
+        except Exception:
+            selected = "All"
+        status_map = {
+            "Downloading": {"downloading", "pending", "paused"},
+            "Completed": {"completed"},
+            "Failed": {"error", "failed"},
+            "Interrupted": {"interrupted"},
+            "Cancelled": {"cancelled"},
+        }
+        records = self.history_store.list_all(limit=300)
+        if selected != "All":
+            allowed = status_map.get(selected, set())
+            records = [r for r in records if r.get("status") in allowed]
+        if not records:
+            ctk.CTkLabel(
+                panel, text="No history for this filter.",
+                font=("Segoe UI", 13), text_color=COLORS["text_muted"],
+            ).pack(anchor="w", pady=12)
+            return
+        for record in records:
+            row = ctk.CTkFrame(panel, fg_color=COLORS["bg_card"], corner_radius=10)
+            row.pack(fill="x", pady=4)
+            info = ctk.CTkFrame(row, fg_color="transparent")
+            info.pack(side="left", fill="x", expand=True, padx=12, pady=10)
+            title = (record.get("title") or record.get("task_id") or "Untitled")
+            ctk.CTkLabel(
+                info, text=title[:90], anchor="w",
+                font=("Segoe UI", 13, "bold"), text_color=COLORS["text_primary"],
+            ).pack(anchor="w", fill="x")
+            status = str(record.get("status", "unknown")).capitalize()
+            progress = float(record.get("progress") or 0)
+            ctk.CTkLabel(
+                info, text=f"{status}  •  {progress:.0f}%", anchor="w",
+                font=("Segoe UI", 11), text_color=COLORS["text_muted"],
+            ).pack(anchor="w", pady=(3, 0))
+            actions = ctk.CTkFrame(row, fg_color="transparent")
+            actions.pack(side="right", padx=8, pady=8)
+            if record.get("status") in {"interrupted", "error", "failed", "cancelled", "paused"}:
+                ctk.CTkButton(
+                    actions, text="Retry", width=64, height=28,
+                    command=lambda item=record: self._retry_history_record(item),
+                ).pack(side="left", padx=3)
+            if record.get("output_path"):
+                ctk.CTkButton(
+                    actions, text="Open", width=58, height=28,
+                    command=lambda path=record["output_path"]: self._open_history_output(path),
+                ).pack(side="left", padx=3)
+            ctk.CTkButton(
+                actions, text="Remove", width=68, height=28,
+                fg_color=COLORS.get("bg_card_hover", "#374151"),
+                command=lambda tid=record["task_id"]: self._delete_history_record(tid),
+            ).pack(side="left", padx=3)
+
+    def _warn_if_url_active(self, url):
+        """Prevent accidentally starting the same URL twice at once."""
+        existing = self.engine.find_active_task(url)
+        if existing is None:
+            return False
+        self._set_status(f"⚠️ This URL is already downloading (task {existing[:32]}).", "warning")
+        messagebox.showwarning(
+            "Already downloading",
+            "This URL already has an active download. Check the Downloads page "
+            "before starting it again.",
+        )
+        return True
+
+    def _toggle_auto_resume(self):
+        """Persist the opt-in setting for startup recovery."""
+        enabled = bool(self.auto_resume_var.get())
+        self._auto_resume_enabled = enabled
+        self.history_store.set_setting(
+            "auto_resume_interrupted", "true" if enabled else "false"
+        )
+        self._set_status(
+            "♻️ Automatic interrupted-download resume enabled"
+            if enabled
+            else "Automatic interrupted-download resume disabled",
+            "info",
+        )
+
+    def _resume_interrupted_at_startup(self):
+        """Resume interrupted history records once after the UI is ready."""
+        if self._closing:
+            return
+        records = [
+            record for record in self.history_store.list_all(limit=300)
+            if record.get("status") == "interrupted"
+        ]
+        if not records:
+            return
+        resumed = 0
+        for record in records:
+            if self._retry_history_record(record, quiet=True):
+                resumed += 1
+        if resumed:
+            self._set_status(
+                f"♻️ Resuming {resumed} interrupted download(s)", "info"
+            )
+
+    def _retry_history_record(self, record, quiet=False):
+        """Requeue a persisted task using its saved yt-dlp options."""
+        task_id = str(record.get("task_id", ""))
+        params = record.get("params") or {}
+        url = params.get("url") or record.get("url")
+        if not task_id or not url:
+            if not quiet:
+                messagebox.showwarning(
+                    "Cannot retry", "This history item has no saved URL/options."
+                )
+            return False
+        existing = self.engine.find_active_task(url)
+        if existing and existing != task_id:
+            if not quiet:
+                self._warn_if_url_active(url)
+            return False
+        common_keys = {
+            "url", "format_id", "audio_only", "quality", "container", "audio_codec",
+            "download_thumb", "embed_meta", "download_subs", "subs_langs", "embed_subs",
+            "embed_thumbnail", "codec", "hdr", "fps60", "sub_format", "write_json",
+            "archive", "match_filters",
+        }
+        common = {key: value for key, value in params.items() if key in common_keys}
+        common["task_id"] = task_id
+        try:
+            if params.get("playlist"):
+                playlist_keys = {"selected_indices", "reverse", "range_str"}
+                playlist_args = {key: value for key, value in params.items() if key in playlist_keys}
+                self.engine.download_playlist(url=url, **common, **playlist_args)
+            else:
+                self.engine.download(url=url, **common)
+            self.task_states[task_id] = "downloading"
+            self._persist_history(task_id, "downloading", progress=float(record.get("progress") or 0))
+            self._set_status(f"Retrying: {(record.get('title') or task_id)[:50]}", "info")
+            self._refresh_history_panel()
+            return True
+        except Exception as exc:
+            if not quiet:
+                messagebox.showerror("Retry failed", str(exc))
+            return False
+
+    def _open_history_output(self, path):
+        """Open a completed output file or its containing folder."""
+        import subprocess
+        import sys
+        import pathlib
+        target = pathlib.Path(path)
+        if not target.exists():
+            messagebox.showwarning("File not found", "The saved output file no longer exists.")
+            return
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(target))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target)])
+        except Exception as exc:
+            messagebox.showerror("Unable to open file", str(exc))
+
+    def _delete_history_record(self, task_id):
+        """Remove a history entry without deleting its media file."""
+        self.history_store.delete(task_id)
+        self._refresh_history_panel()
+
+    def _persist_history(self, task_id, status, *, progress=None, output_path='', error_message=''):
+        """Persist meaningful task transitions without writing every progress tick."""
+        params = getattr(self.engine, '_task_params', {}).get(task_id, {})
+        previous = self._history_progress.get(task_id, -5)
+        if progress is None:
+            progress = previous if previous >= 0 else 0
+        try:
+            progress = min(100.0, max(0.0, float(progress or 0)))
+        except (TypeError, ValueError, OverflowError):
+            progress = 0.0
+        previous_status = self._history_status.get(task_id)
+        if (status == 'downloading' and previous_status == 'downloading'
+                and progress < 100 and progress - previous < 5):
+            return
+        self._history_progress[task_id] = progress
+        self._history_status[task_id] = status
+        self.history_store.upsert(
+            task_id, title=params.get('title') or str(task_id),
+            url=params.get('url', ''), status=status, progress=progress,
+            output_path=output_path, error_message=error_message, params=params,
+        )
+
+    def get_download_history(self, limit=200):
+        """Return newest persisted downloads; useful to the history UI and tests."""
+        return self.history_store.list_all(limit=limit)
+
     def _create_progress_cards(self, task_id, title):
         """Create a progress card on both the Home and Downloads pages."""
         home_card = ProgressCard(
@@ -1709,6 +2033,7 @@ class HikmahYTApp(ctk.CTk):
         """Retry a failed download."""
         if self.engine.retry_download(task_id):
             self.task_states[task_id] = "downloading"
+            self._persist_history(task_id, 'downloading')
             self._update_all_cards(task_id, status="downloading")
             self._set_status(f"🔄 Retrying: {task_id[:40]}...", "info")
     
@@ -1748,8 +2073,10 @@ class HikmahYTApp(ctk.CTk):
         settings = self.format_selector.get_settings()
         opts = self.options_bar.get_settings()
         url = self.current_info.get('webpage_url', self.url_entry.get().strip())
+        if self._warn_if_url_active(url):
+            return
         title = self.current_info.get('title', 'Unknown')
-        task_id = f"{title}_{self.download_count}"
+        task_id = f"{title}_{self.download_count}_{time.time_ns()}"
         
         self.download_count += 1
         
@@ -1779,6 +2106,7 @@ class HikmahYTApp(ctk.CTk):
             task_id=task_id,
             **opts,
         )
+        self._persist_history(task_id, 'downloading', progress=0)
         
         # Scroll the home page down so the new progress card is visible
         self._scroll_home_to_bottom()
@@ -1809,6 +2137,7 @@ class HikmahYTApp(ctk.CTk):
                     return
                 
                 progress = data.get('progress', 0)
+                self._persist_history(task_id, status or 'downloading', progress=progress)
                 speed = data.get('speed', 0)
                 eta = data.get('eta', 0)
                 
@@ -1834,12 +2163,14 @@ class HikmahYTApp(ctk.CTk):
         """Pause a running download."""
         if self.engine.pause_download(task_id):
             self.task_states[task_id] = "paused"
+            self._persist_history(task_id, 'paused')
             self._set_status("⏸ Pausing download...", "warning")
     
     def _resume_task(self, task_id):
         """Resume a paused download."""
         if self.engine.resume_download(task_id):
             self.task_states[task_id] = "downloading"
+            self._persist_history(task_id, 'downloading')
             self._set_status("▶ Resuming download...", "info")
     
     def _update_active_stats(self):
@@ -1854,7 +2185,13 @@ class HikmahYTApp(ctk.CTk):
         )
     
     def _on_complete(self, task_id, filename):
-        """Handle download completion."""
+        """Verify the final file before reporting a successful download."""
+        if filename:
+            valid, reason = validate_output_file(filename)
+            if not valid:
+                self._on_error(reason, task_id)
+                return
+        self._persist_history(task_id, 'completed', progress=100, output_path=filename or '')
         def update():
             self._update_all_cards(task_id, progress=100, status="finished")
             
@@ -1879,6 +2216,8 @@ class HikmahYTApp(ctk.CTk):
     
     def _on_error(self, error_msg, task_id):
         """Handle download errors."""
+        if task_id in getattr(self.engine, '_task_params', {}):
+            self._persist_history(task_id, 'error', error_message=str(error_msg))
         def update():
             if task_id in self.progress_cards or task_id in self.downloads_cards:
                 self._update_all_cards(task_id, progress=0, status="error")
@@ -2323,6 +2662,8 @@ class HikmahYTApp(ctk.CTk):
         settings = self.playlist_format_selector.get_settings()
         opts = self.playlist_options_bar.get_settings()
         url = getattr(self, '_current_playlist_url', '') or self.playlist_url_entry.get().strip()
+        if self._warn_if_url_active(url):
+            return
         
         # Advanced options
         range_str = self.pl_range_entry.get().strip()
@@ -2357,7 +2698,7 @@ class HikmahYTApp(ctk.CTk):
         self._show_page("home")
         
         title = info.get('title', 'Playlist')
-        task_id = f"playlist_{title}"
+        task_id = f"playlist_{title}_{time.time_ns()}"
         
         self._create_progress_cards(
             task_id, f"📋 {title} ({len(selected)} videos)"
@@ -2384,6 +2725,7 @@ class HikmahYTApp(ctk.CTk):
             match_filters=match_filters or None,
             **opts,
         )
+        self._persist_history(task_id, 'downloading', progress=0)
         
         self._scroll_home_to_bottom()
     
@@ -2428,12 +2770,17 @@ class HikmahYTApp(ctk.CTk):
             kb = int(self.speed_entry.get() or "0")
         except ValueError:
             kb = 0
+        kb = max(0, kb)
         self.engine.set_limit_rate(kb * 1024)
+        self.history_store.set_setting("download_speed_limit_kb", str(kb))
+        self.speed_entry.delete(0, "end")
+        self.speed_entry.insert(0, str(kb))
         
         self.engine.set_filename_template(self.template_entry.get())
         self.engine.set_audio_subfolder(self.audio_subfolder_var.get())
         
-        self._set_status("💾 Settings applied", "success")
+        limit_text = "unlimited" if kb == 0 else f"{kb} KB/s"
+        self._set_status(f"💾 Settings applied — download speed: {limit_text}", "success")
     
     def _open_download_folder(self):
         """Open the download folder in file explorer."""
